@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund",
+  "buildCommand": "node scripts/check-site.mjs",
+  "outputDirectory": "server/cloud-mcp/public",
+  "cleanUrls": true,
+  "functions": {
+    "api/*.js": { "maxDuration": 300 }
+  },
+  "rewrites": [
+    { "source": "/apple-touch-icon.png", "destination": "/favicon-180.png" },
+    { "source": "/f3d-api/:path*", "destination": "/api/f3d?__p=:path*" },
+    { "source": "/mcp", "destination": "/api/cloud?__p=mcp" },
+    { "source": "/health", "destination": "/api/cloud?__p=health" },
+    { "source": "/.well-known/oauth-protected-resource", "destination": "/api/cloud?__p=.well-known/oauth-protected-resource" },
+    { "source": "/download/:path*", "destination": "/api/cloud?__p=download/:path*" },
+    { "source": "/relay/:path*", "destination": "/api/cloud?__p=relay/:path*" },
+    { "source": "/storage/:path+", "destination": "/api/cloud?__p=storage/:path+" }
+  ]
+}
