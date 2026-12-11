@@ -56,6 +56,9 @@ let JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
   try { JWT_SECRET = fs.readFileSync(SECRET_FILE, 'utf-8').trim(); } catch { /* generate below */ }
   if (!JWT_SECRET) {
+    // Serverless hosts (Vercel) have no persistent, writable code directory, and a
+    // secret generated per instance would sign tokens other instances reject.
+    if (process.env.VERCEL || process.env.DATABASE_URL) throw new Error('JWT_SECRET must be set as an environment variable on this host.');
     JWT_SECRET = crypto.randomBytes(48).toString('hex');
     fs.writeFileSync(SECRET_FILE, JWT_SECRET, { mode: 0o600 });
   }
@@ -89,21 +92,46 @@ const VISION_TOKEN_COST = Number(process.env.VISION_TOKEN_COST) || 1200;
 const HF3D_TOKEN_COST = Number(process.env.HF3D_TOKEN_COST) || 2500;
 const pickProvider = (id) => (id ? available().find((p) => p.id === id) : available()[0]);
 
-// ---- atomic JSON store ----
+// ---- store ----
+// Two backends with the same in-memory `db` shape:
+//   • JSON file (default; the original single-box setup): atomic tmp+rename writes.
+//   • Postgres via DATABASE_URL (Neon): for serverless hosts with no persistent
+//     disk. State is loaded per request (hydrate) and changed entries are written
+//     back before the response goes out (flushStore).
 const DB_FILE = process.env.DB_PATH || path.join(__dirname, 'data.json');
 let db = { accounts: {}, usage: {}, trials: {} }; // accounts[email]={...}; usage[`${email}|${YYYY-MM}`]=tokens; trials[deviceId]={email,startedAt}
-try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')); } catch { /* fresh */ }
+const PG = process.env.DATABASE_URL ? (await import('./neonStore.mjs')).createNeonStore(process.env.DATABASE_URL, globalThis.__F3D_TEST_SQL) : null; // test seam: pg-test.mjs injects a local Postgres
+if (!PG) { try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8')); } catch { /* fresh */ } }
 if (!db.trials) db.trials = {}; // migrate older stores
+// Entries changed since the last flush. The object reference is captured at
+// mark time, so a concurrent request re-hydrating `db` can't swap it out.
+const dirty = { accounts: new Map(), trials: new Map(), usage: [] };
+const markAccount = (email) => dirty.accounts.set(email, db.accounts[email]);
+const markTrial = (deviceId) => dirty.trials.set(deviceId, db.trials[deviceId]);
 function saveDB() {
+  if (PG) return; // written by flushStore()
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db), { mode: 0o600 });
   fs.renameSync(tmp, DB_FILE);
+}
+async function flushStore() {
+  if (!PG) return;
+  const accounts = [...dirty.accounts]; dirty.accounts.clear();
+  const trials = [...dirty.trials]; dirty.trials.clear();
+  const usage = dirty.usage.splice(0);
+  await Promise.all([
+    ...accounts.map(([k, v]) => PG.putAccount(k, v)),
+    ...trials.map(([k, v]) => PG.putTrial(k, v)),
+    ...usage.map(async ([k, n]) => { db.usage[k] = await PG.addUsage(k, n); }),
+  ]);
 }
 const period = () => new Date().toISOString().slice(0, 7); // YYYY-MM
 const usageOf = (email) => db.usage[`${email}|${period()}`] || 0;
 function addUsage(email, tokens) {
   const k = `${email}|${period()}`;
-  db.usage[k] = (db.usage[k] || 0) + Math.max(0, Math.round(tokens));
+  const n = Math.max(0, Math.round(tokens));
+  db.usage[k] = (db.usage[k] || 0) + n;
+  if (PG) dirty.usage.push([k, n]);
   saveDB();
 }
 const limitOf = (acct) => (entitledOf(acct) ? PRO_TOKENS : FREE_TOKENS); // pro or trial → generous cap
@@ -345,7 +373,7 @@ const meOf = (email) => {
   };
 };
 
-const server = http.createServer(async (req, res) => {
+async function route(req, res) {
   if (req.method === 'OPTIONS') return send(res, 200, { ok: true });
   const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || '?';
   const url = new URL(req.url, 'http://x');
@@ -376,6 +404,7 @@ const server = http.createServer(async (req, res) => {
           if (kind === 'storage') { a.storagePlan = 'storage'; a.storageBytes = STORAGE_BYTES; a.stripeStorageSub = obj.subscription; }
           else { a.plan = 'pro'; a.stripeSub = obj.subscription; a.subStatus = 'active'; }
           a.stripeCustomer = obj.customer;
+          markAccount(email);
           saveDB();
         }
       } else if (event.type === 'customer.subscription.deleted' || event.type === 'customer.subscription.updated') {
@@ -386,6 +415,7 @@ const server = http.createServer(async (req, res) => {
           const priceId = obj.items?.data?.[0]?.price?.id;
           if (priceId && priceId === STRIPE_STORAGE_PRICE) { a.storagePlan = active ? 'storage' : 'none'; }
           else { a.plan = active ? 'pro' : 'free'; a.subStatus = obj.status; } // Pro price or unknown → treat as Pro sub
+          markAccount(email);
           saveDB();
         }
       }
@@ -405,6 +435,7 @@ const server = http.createServer(async (req, res) => {
       if (db.accounts[email]) return send(res, 409, { error: 'That email already has an account — sign in instead.' });
       const { salt, hash } = hashPassword(password);
       db.accounts[email] = { salt, hash, plan: 'free', createdAt: Date.now() };
+      markAccount(email);
       saveDB();
       return send(res, 200, { token: signToken(email), account: meOf(email) });
     }
@@ -488,6 +519,7 @@ const server = http.createServer(async (req, res) => {
       }
       db.trials[deviceId] = { email, startedAt: Date.now() };
       a.trialStartedAt = Date.now();
+      markTrial(deviceId); markAccount(email);
       saveDB();
       return send(res, 200, meOf(email));
     }
@@ -603,8 +635,34 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     return send(res, e?.status || 500, { error: String(e?.message || e), ...(e?.code ? { code: e.code } : {}), ...(e?.provider ? { provider: e.provider } : {}), ...(e?.resetsAt ? { resetsAt: e.resetsAt } : {}) });
   }
-});
+}
 
-server.listen(PORT, () => {
-  console.log(`[f3d-cloud] accounts+billing proxy on :${PORT} — providers: ${available().map((p) => p.id).join(', ') || 'NONE'} — billing: ${billingConfigured() ? 'on' : 'off'}`);
-});
+// One request. With Postgres, load the current state first and write changed
+// entries back BEFORE the response is finished: a serverless instance may be
+// frozen as soon as the response ends, so a write after it could be lost.
+export async function handle(req, res) {
+  if (!PG) return route(req, res);
+  const end = res.end.bind(res);
+  let flushed = false;
+  res.end = (...args) => {
+    if (flushed) return end(...args);
+    flushed = true;
+    flushStore().catch((e) => console.error('[f3d-cloud] store write failed:', e?.message || e)).finally(() => end(...args));
+    return res;
+  };
+  try {
+    await PG.hydrate(db, period());
+  } catch (e) {
+    console.error('[f3d-cloud] store unavailable:', e?.message || e);
+    return send(res, 503, { error: 'F3D Cloud is temporarily unavailable. Try again in a minute.', code: 'store_unavailable' });
+  }
+  return route(req, res);
+}
+
+// Run as a long-lived server when started directly (`node index.mjs`); a
+// serverless host imports `handle` instead (see api/f3d.mjs at the repo root).
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  http.createServer(handle).listen(PORT, () => {
+    console.log(`[f3d-cloud] accounts+billing proxy on :${PORT} — providers: ${available().map((p) => p.id).join(', ') || 'NONE'} — billing: ${billingConfigured() ? 'on' : 'off'} — store: ${PG ? 'postgres' : 'file'}`);
+  });
+}

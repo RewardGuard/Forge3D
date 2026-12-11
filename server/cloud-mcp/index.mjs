@@ -82,6 +82,8 @@ async function authOwner(req) {
   const want = process.env.FORGE3D_API_TOKEN;
   if (want) return bearer(req) === want ? 'self' : null;
   if (process.env.FORGE3D_REQUIRE_AUTH === '1') return null;
+  // A public serverless deploy must never fall open: no token set → nobody gets in.
+  if (process.env.VERCEL) return null;
   return 'self';
 }
 // Desktop pairing identity → which owner this desktop serves. The pairing token
@@ -277,9 +279,23 @@ async function latestAssetUrl(re) {
   return a.browser_download_url;
 }
 
-const server = http.createServer(async (req, res) => {
+// The live-desktop relay (pairing + F3D Storage) keeps per-owner queues IN
+// MEMORY and holds each desktop poll open for 25s, so it needs one long-lived
+// process. On a serverless host (Vercel) every request may land on a different
+// instance and a held poll is billed the whole time it waits, so the relay is
+// off there unless FORGE3D_RELAY=on. Refusals use 401/403 because the desktop
+// app stops polling on those (it retries every 2s on any other error).
+const RELAY_ON = process.env.FORGE3D_RELAY ? process.env.FORGE3D_RELAY !== 'off' : !process.env.VERCEL;
+const RELAY_OFF_MSG = 'Live-desktop pairing and F3D Storage remote access are not available on this server yet. Designing from Claude still works.';
+const RELAY_PATHS = /^\/(relay\/|storage\/(relay\/|online$|list$|file\/|capacity$))/;
+
+export async function handle(req, res) {
   const url = new URL(req.url, PUBLIC_URL);
   try {
+    if (!RELAY_ON && RELAY_PATHS.test(url.pathname) && req.method !== 'OPTIONS') {
+      const code = url.pathname.startsWith('/storage/relay/') ? 403 : url.pathname.startsWith('/relay/') ? 401 : 503;
+      return sendJson(res, code, { error: RELAY_OFF_MSG, code: 'relay_unavailable' });
+    }
     if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
 
     // ---- health ----
@@ -314,7 +330,15 @@ const server = http.createServer(async (req, res) => {
           if (hit[1] === 'application/octet-stream') headers['content-disposition'] = 'attachment; filename="forge3d-cloud.mcpb"';
           res.writeHead(200, headers);
           return res.end(buf);
-        } catch { return sendJson(res, 404, { error: 'not found' }); }
+        } catch {
+          // Not baked into this deploy (e.g. a serverless host built from git, where
+          // *.mcpb is gitignored): send the newest release asset instead, if any.
+          if (url.pathname === '/download/forge3d-cloud.mcpb') {
+            const target = await latestAssetUrl(/\.mcpb$/i).catch(() => null);
+            if (target) { res.writeHead(302, { location: target, ...CORS }); return res.end(); }
+          }
+          return sendJson(res, 404, { error: 'not found' });
+        }
       }
       // installer downloads
       if (url.pathname === '/download/mac' || url.pathname === '/download/windows') {
@@ -460,9 +484,13 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     if (!res.headersSent) sendJson(res, 500, { error: String(e?.message || e) });
   }
-});
+}
 
-server.listen(PORT, () => {
-  const mode = OAUTH_ON ? `oauth(${ISSUER})` : process.env.FORGE3D_API_TOKEN ? 'token' : 'open';
-  console.error(`Forge3D Cloud MCP on :${PORT}  (auth=${mode}, pairing=${process.env.FORGE3D_PAIR_TOKEN ? 'on' : 'off'})`);
-});
+// Long-lived server when run directly (`node index.mjs`); a serverless host
+// imports `handle` instead (see api/cloud.mjs at the repo root).
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  http.createServer(handle).listen(PORT, () => {
+    const mode = OAUTH_ON ? `oauth(${ISSUER})` : process.env.FORGE3D_API_TOKEN ? 'token' : 'open';
+    console.error(`Forge3D Cloud MCP on :${PORT}  (auth=${mode}, pairing=${process.env.FORGE3D_PAIR_TOKEN ? 'on' : 'off'}, relay=${RELAY_ON ? 'on' : 'off'})`);
+  });
+}
