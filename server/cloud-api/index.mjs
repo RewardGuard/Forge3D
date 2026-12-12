@@ -90,7 +90,15 @@ const HF_FN = process.env.HF_FN || '/call/shape_generation';
 // text, but it is real inference cost and must count against the allowance.
 const VISION_TOKEN_COST = Number(process.env.VISION_TOKEN_COST) || 1200;
 const HF3D_TOKEN_COST = Number(process.env.HF3D_TOKEN_COST) || 2500;
-const pickProvider = (id) => (id ? available().find((p) => p.id === id) : available()[0]);
+// A known provider the server has no key for (the app defaults to 'claude'
+// while a $0 host may only hold GROQ_KEY) falls back to the first configured
+// one, so the app's "Forge3D Cloud (base)" keeps working with any single key.
+// An id the server has never heard of is still refused.
+const pickProvider = (id) => {
+  if (!id) return available()[0];
+  if (!PROVIDERS.some((p) => p.id === id)) return undefined;
+  return available().find((p) => p.id === id) || available()[0];
+};
 
 // ---- store ----
 // Two backends with the same in-memory `db` shape:

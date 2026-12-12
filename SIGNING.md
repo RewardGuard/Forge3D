@@ -1,74 +1,60 @@
-# Signing & notarizing the macOS app (zero "damaged" warnings)
+# Signing and notarizing the Mac app
 
-The build is already wired for this (hardened runtime + entitlements + a
-`dist:signed` script). You just need an Apple Developer ID. One-time setup, then
-every release is `npm run dist:signed`.
+Every `v*` tag builds the Mac `.dmg` on GitHub Actions (`.github/workflows/build.yml`).
+The build signs the app with your **Developer ID Application** certificate, has Apple
+notarize it, staples the ticket to the app and to the `.dmg`, and checks both with
+Gatekeeper. If the secrets below are missing, a tag build fails instead of publishing an
+unsigned `.dmg`.
 
-## What it costs
-- **Apple Developer Program — $99/yr.** That's the only purchase. DuckDNS and the
-  EC2 server are already free/running, so nothing else is needed.
+`forge3d.design/download/mac` sends people to the newest GitHub release's
+`*-arm64.dmg`, so once a signed release is out, that is what they get.
 
-## 1. Enroll ($99, ~24–48 h to approve)
-1. Go to <https://developer.apple.com/programs/enroll/> and sign in with your Apple ID.
-2. Enroll as an **Individual** (fastest). Pay the $99.
-3. Wait for the approval email. After that you have a **Team** with a **Team ID**.
-   Find it at <https://developer.apple.com/account> → Membership details → **Team ID**
-   (a 10-character string like `A1B2C3D4E5`).
+## One-time setup (needs a paid Apple Developer Program membership)
 
-## 2. Get a "Developer ID Application" certificate (free, after enrollment)
-Easiest, via Xcode (install from the App Store if needed):
-1. Xcode → **Settings → Accounts** → add your Apple ID → select the team → **Manage Certificates…**
-2. Click **+** → **Developer ID Application**. It installs into your login Keychain.
+1. **Create the certificate.** Only the Account Holder of the team can create a
+   Developer ID certificate. On your Mac: Xcode > Settings > Accounts > select your
+   Apple ID and team > Manage Certificates > **+** > **Developer ID Application**.
+   ([Apple: Create Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/))
+2. **Export it as a .p12.** Keychain Access > login > My Certificates > right-click
+   "Developer ID Application: …" > Export > format `.p12`, pick a password.
+3. **Turn the .p12 into text** (Terminal):
+   `base64 -i ~/Desktop/Certificates.p12 | pbcopy`
+4. **Make an app-specific password** at account.apple.com > Sign-In and Security >
+   App-Specific Passwords. ([Apple Support](https://support.apple.com/en-us/102654))
+5. **Find your Team ID** at developer.apple.com/account > Membership details.
+6. **Add five repository secrets** in GitHub: repo Settings > Secrets and variables >
+   Actions > New repository secret.
 
-(No-Xcode path: Keychain Access → Certificate Assistant → *Request a Certificate from a CA* → save to disk; upload the CSR at developer.apple.com → Certificates → **+** → *Developer ID Application*; download the `.cer` and double-click to install.)
+| Secret | Value |
+|---|---|
+| `CSC_LINK` | the base64 text from step 3 |
+| `CSC_KEY_PASSWORD` | the .p12 password from step 2 |
+| `APPLE_ID` | your Apple ID email |
+| `APPLE_APP_SPECIFIC_PASSWORD` | the password from step 4 |
+| `APPLE_TEAM_ID` | the 10-character Team ID from step 5 |
 
-Verify it's there:
+These names are the ones electron-builder reads
+([electron-builder: notarization](https://www.electron.build/docs/notarization)).
+Never commit them.
+
+## Releasing
+
+Bump `version` in `package.json`, then push a tag `vX.Y.Z`. You can also start
+"Build installers" by hand from the Actions tab: without the secrets it makes an
+unsigned test copy and does not touch any release.
+
+## Checking a downloaded .dmg
+
 ```bash
-security find-identity -p codesigning -v | grep "Developer ID Application"
+spctl -a -t open --context context:primary-signature -v Forge3D-*-arm64.dmg   # accepted, source=Notarized Developer ID
+xcrun stapler validate Forge3D-*-arm64.dmg                                    # The validate action worked!
 ```
-You should see one line — that's your signing identity.
 
-## 3. Create an app-specific password (for notarization)
-1. <https://account.apple.com> → **Sign-In and Security → App-Specific Passwords → +**.
-2. Name it "forge3d notarize", copy the generated password (format `abcd-efgh-ijkl-mnop`).
+## Local builds
 
-## 4. Build a signed + notarized dmg
-From the repo, set three env vars (your Apple ID email, the app-specific password,
-the Team ID) and run the signed build. **These never go in the repo** — pass them inline:
-```bash
-cd ~/forge3d
-export PATH="$HOME/.local-node/current/bin:$PATH"
-APPLE_ID="you@example.com" \
-APPLE_APP_SPECIFIC_PASSWORD="abcd-efgh-ijkl-mnop" \
-APPLE_TEAM_ID="A1B2C3D4E5" \
-npm run dist:signed
-```
-electron-builder will: sign with your Developer ID (auto-found in the Keychain) →
-apply the hardened runtime + `build/entitlements.mac.plist` → upload to Apple's
-notary service → wait → staple the ticket. (~3–10 min, mostly Apple's side.)
+`npm run dist` makes an unsigned `.dmg`. `npm run dist:signed` signs with the
+Developer ID certificate in your login keychain and notarizes when `APPLE_ID`,
+`APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID` are set in your shell.
 
-## 5. Verify it's clean
-```bash
-DMG=release/Forge3D-0.1.0-arm64.dmg
-spctl -a -vvv -t install "$DMG"                 # → "accepted, source=Notarized Developer ID"
-xcrun stapler validate "$DMG"                    # → "The validate action worked!"
-```
-A user who downloads this opens it with a normal double-click — **no "damaged", no `xattr`.**
-
-## 6. Ship it
-Re-upload to the GitHub release (replaces the unsigned dmg). With a signed dmg you
-can drop the `xattr` workaround from the release notes + landing page, and the
-`install.sh` becomes optional.
-
-## Notes
-- The unsigned `npm run dist` still works for quick local builds (no Apple account
-  needed) — signing only happens in `dist:signed`.
-- If electron-builder's notarize step ever errors, you can notarize the built dmg
-  manually:
-  ```bash
-  xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" \
-    --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
-  xcrun stapler staple "$DMG"
-  ```
-- Renewal: the $99 is annual; the cert is valid 5 years but notarization requires
-  an active membership.
+The Apple membership is yearly. A Developer ID certificate lasts up to 5 years, but
+notarizing new builds needs an active membership.

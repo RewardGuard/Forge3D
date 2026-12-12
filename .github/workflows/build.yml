@@ -30,10 +30,78 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      # Release builds of the Mac app must be signed with a Developer ID
+      # certificate and notarized by Apple, or macOS refuses to open them.
+      # The five secrets are set in GitHub (Settings > Secrets and variables >
+      # Actions); see SIGNING.md. A tag build without them fails here instead
+      # of publishing an unsigned .dmg. A manual run without them still builds
+      # an unsigned test copy.
+      - name: Check Apple signing secrets
+        id: apple
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=""
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -z "$missing" ]; then echo "signed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "::error::Missing GitHub secrets:$missing. A release .dmg must be signed and notarized (see SIGNING.md)."
+            exit 1
+          fi
+          echo "::warning::Missing GitHub secrets:$missing. Building an UNSIGNED test .dmg."
+          echo "signed=false" >> "$GITHUB_OUTPUT"
       # --publish never: on tag builds electron-builder tries to self-publish
       # to GitHub releases and dies without a token — the release step below
       # handles attaching instead.
-      - run: npx electron-builder ${{ matrix.args }} --publish never
+      - name: Build Mac app (signed + notarized)
+        if: runner.os == 'macOS' && steps.apple.outputs.signed == 'true'
+        # electron-builder imports the base64 .p12 from CSC_LINK into a
+        # temporary keychain, signs the app with the hardened runtime, then
+        # notarizes and staples the app with the APPLE_* values.
+        run: npx electron-builder ${{ matrix.args }} --publish never --config.mac.notarize=true --config.dmg.sign=true
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # The .dmg itself is the file people download, so notarize and staple
+      # it too, then fail the job unless Gatekeeper accepts both.
+      - name: Notarize, staple and check the .dmg
+        if: runner.os == 'macOS' && steps.apple.outputs.signed == 'true'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          DMG=$(ls release/*.dmg | head -n1)
+          APP=$(find release -maxdepth 2 -name 'Forge3D.app' | head -n1)
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          spctl --assess --type execute --verbose=2 "$APP"
+          xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 30m
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+      - name: Build Mac app (unsigned test copy)
+        if: runner.os == 'macOS' && steps.apple.outputs.signed != 'true'
+        run: npx electron-builder ${{ matrix.args }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      # Windows stays unsigned for now. CSC_* is kept out of this step on
+      # purpose: electron-builder would otherwise try the Apple .p12 here.
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: npx electron-builder ${{ matrix.args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
       - uses: actions/upload-artifact@v4
