@@ -695,7 +695,7 @@ async function resolveAnthropicModel(key) {
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 const GEMINI_MODEL = 'gemini-2.0-flash';
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MODEL = 'openai/gpt-oss-120b'; // llama-3.3-70b-versatile: Groq shutdown 2026-08-16
 const MISTRAL_URL = 'https://api.mistral.ai/v1/chat/completions';
 const MISTRAL_MODEL = 'codestral-latest'; // purpose-built code model
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -803,6 +803,8 @@ async function openAICompatGenerate({ url, key, model, system, userText, extraHe
         model,
         max_tokens: maxTokens,
         temperature: 0.3,
+        // gpt-oss reasons first: keep it short and out of the reply.
+        ...(/gpt-oss/.test(model) ? { reasoning_effort: 'low', include_reasoning: false } : {}),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: userText },

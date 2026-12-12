@@ -68,7 +68,7 @@ if (!JWT_SECRET) {
 const PROVIDERS = [
   { id: 'claude',     env: 'ANTHROPIC_KEY',  kind: 'anthropic', model: process.env.CLAUDE_MODEL || 'claude-sonnet-5' },
   { id: 'glm',        env: 'GLM_KEY',        kind: 'openai', url: 'https://api.z.ai/api/paas/v4/chat/completions', model: 'glm-4.5-flash' },
-  { id: 'groq',       env: 'GROQ_KEY',       kind: 'openai', url: 'https://api.groq.com/openai/v1/chat/completions', model: 'llama-3.3-70b-versatile' },
+  { id: 'groq',       env: 'GROQ_KEY',       kind: 'openai', url: 'https://api.groq.com/openai/v1/chat/completions', model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b' }, // llama-3.3-70b-versatile: Groq shutdown 2026-08-16
   { id: 'gemini',     env: 'GEMINI_KEY',     kind: 'openai', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-2.0-flash' },
   { id: 'mistral',    env: 'MISTRAL_KEY',    kind: 'openai', url: 'https://api.mistral.ai/v1/chat/completions', model: 'codestral-latest' },
   { id: 'openrouter', env: 'OPENROUTER_KEY', kind: 'openai', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'meta-llama/llama-3.3-70b-instruct:free', extra: { 'HTTP-Referer': 'https://forge3d.app', 'X-Title': 'Forge3D' } },
@@ -328,6 +328,9 @@ async function callProvider(p, { system, user, maxTokens }) {
       // GLM-4.5 "thinks" by default: minutes of hidden reasoning billed as
       // output tokens (7,972 for one circuit). Forge3D asks for JSON, not essays.
       ...(p.id === 'glm' ? { thinking: { type: 'disabled' } } : {}),
+      // gpt-oss reasons before answering; keep it short so the answer fits in
+      // max_tokens, and keep the reasoning out of the reply.
+      ...(/gpt-oss/.test(p.model) ? { reasoning_effort: 'low', include_reasoning: false } : {}),
     }),
   });
   const data = await res.json().catch(() => ({}));
