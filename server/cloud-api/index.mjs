@@ -142,6 +142,45 @@ function addUsage(email, tokens) {
   if (PG) dirty.usage.push([k, n]);
   saveDB();
 }
+// ---- daily spend cap for paid upstreams (Claude) ----
+// Claude is billed per token, so the server stops sending calls to it once the
+// estimated spend for the current UTC day reaches CLAUDE_DAILY_USD (default $1).
+// Past the cap, calls go to the next configured provider (e.g. free Groq) until
+// midnight UTC. Spend is kept in micro-dollars in the same usage table under
+// `spend:claude|YYYY-MM-DD`, and in-flight calls reserve their worst case first
+// so concurrent requests can't all slip past the cap together.
+const SPEND_CAPS = {
+  claude: {
+    dailyUsd: Number(process.env.CLAUDE_DAILY_USD ?? 1),
+    inPerMTok: Number(process.env.CLAUDE_USD_PER_MTOK_IN) || 2, // Claude Sonnet 5.5 list price
+    outPerMTok: Number(process.env.CLAUDE_USD_PER_MTOK_OUT) || 10,
+  },
+};
+const day = () => new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
+const spendKey = (id) => `spend:${id}|${day()}`;
+const spentMicros = (id) => db.usage[spendKey(id)] || 0;
+const inflightSpend = new Map(); // provider id -> reserved micro-dollars
+const costMicros = (id, inTok, outTok) => {
+  const c = SPEND_CAPS[id];
+  return c ? Math.ceil((Math.max(0, inTok) * c.inPerMTok + Math.max(0, outTok) * c.outPerMTok)) : 0; // $/MTok == micro-$/token
+};
+const capMicros = (id) => Math.round((SPEND_CAPS[id]?.dailyUsd ?? Infinity) * 1e6);
+// Can this provider take one more call that may cost up to `worst` micro-dollars?
+const underCap = (id, worst) => !SPEND_CAPS[id] || spentMicros(id) + (inflightSpend.get(id) || 0) + worst <= capMicros(id);
+function holdSpend(id, m) { if (SPEND_CAPS[id]) inflightSpend.set(id, (inflightSpend.get(id) || 0) + m); }
+function dropSpend(id, m) {
+  if (!SPEND_CAPS[id]) return;
+  const left = (inflightSpend.get(id) || 0) - m;
+  if (left > 0) inflightSpend.set(id, left); else inflightSpend.delete(id);
+}
+function addSpend(id, micros) {
+  if (!SPEND_CAPS[id] || micros <= 0) return;
+  const k = spendKey(id);
+  db.usage[k] = (db.usage[k] || 0) + micros;
+  if (PG) dirty.usage.push([k, micros]);
+  saveDB();
+}
+
 const limitOf = (acct) => (entitledOf(acct) ? PRO_TOKENS : FREE_TOKENS); // pro or trial → generous cap
 
 // ---- in-flight token reservations (quota integrity under concurrency) ----
@@ -300,7 +339,9 @@ async function callProvider(p, { system, user, maxTokens }) {
     // failure path without a real provider.
     const [failId, failStatus, ...failMsg] = String(process.env.MOCK_UPSTREAM_FAIL || '').split(':');
     if (failId && failId === p.id && /__upstream_fail__/.test(String(user))) throw upstreamError(p, Number(failStatus) || 500, failMsg.join(':'));
-    return { text: `mock(${p.id})@${upstreamFor(p, 'direct')}: ok`, tokens: Number(process.env.MOCK_TOKENS) || 2000 };
+    const mockTokens = Number(process.env.MOCK_TOKENS) || 2000;
+    const inTok = Math.min(mockTokens, estimate(system) + estimate(user));
+    return { text: `mock(${p.id})@${upstreamFor(p, 'direct')}: ok`, tokens: mockTokens, inTok, outTok: mockTokens - inTok };
   }
   if (p.kind === 'anthropic') {
     const direct = 'https://api.anthropic.com/v1/messages';
@@ -315,8 +356,10 @@ async function callProvider(p, { system, user, maxTokens }) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw upstreamError(p, res.status, data?.error?.message || `claude error ${res.status}`);
     const text = stripFences((data.content || []).map((c) => c.text || '').join(''));
-    const tokens = (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0) || estimate(system) + estimate(user) + estimate(text);
-    return { text, tokens };
+    const inTok = data.usage?.input_tokens ?? estimate(system) + estimate(user);
+    const outTok = data.usage?.output_tokens ?? estimate(text);
+    const tokens = inTok + outTok;
+    return { text, tokens, inTok, outTok };
   }
   // OpenAI-compatible
   const res = await upstreamFetch(upstreamFor(p, p.url), p.url, {
@@ -550,18 +593,30 @@ async function route(req, res) {
           code: 'upgrade_required', used: usageOf(email), limit,
         });
       }
-      const p = pickProvider(body.provider);
+      let p = pickProvider(body.provider);
       if (!p) return send(res, 503, { error: body.provider ? `Provider "${body.provider}" is not available on F3D Cloud.` : 'No cloud provider configured.' });
       const hold = worstCase(body);
+      const outMax = Math.min(Number(body?.maxTokens) || 2000, MAX_OUTPUT_TOKENS);
+      const worstSpend = (id) => costMicros(id, hold - outMax, outMax);
+      // Over today's spend cap → the next configured provider that is under its own.
+      if (!underCap(p.id, worstSpend(p.id))) {
+        const alt = available().find((x) => x.id !== p.id && underCap(x.id, worstSpend(x.id)));
+        if (!alt) return send(res, 503, { error: 'F3D Cloud reached today\'s AI budget. It resets at midnight UTC, or add your own API key in Settings.', code: 'daily_budget' });
+        p = alt;
+      }
+      const spendHold = worstSpend(p.id);
       reserve(email, hold);
+      holdSpend(p.id, spendHold);
       const t0 = Date.now();
-      let text, tokens;
+      let text, tokens, inTok, outTok;
       try {
-        ({ text, tokens } = await callProvider(p, { system: body.system, user: body.user, maxTokens: body.maxTokens }));
+        ({ text, tokens, inTok, outTok } = await callProvider(p, { system: body.system, user: body.user, maxTokens: body.maxTokens }));
       } finally {
         release(email, hold); // always released, even if the provider throws
+        dropSpend(p.id, spendHold);
       }
       addUsage(email, tokens);
+      addSpend(p.id, costMicros(p.id, inTok ?? 0, outTok ?? tokens));
       console.log(`[chat] ${p.id} ${tokens}tok ${Date.now() - t0}ms plan=${a.plan}`);
       return send(res, 200, { text, provider: p.id, model: p.model, tokens, usage: { used: usageOf(email), limit } });
     }
@@ -662,7 +717,7 @@ export async function handle(req, res) {
     return res;
   };
   try {
-    await PG.hydrate(db, period());
+    await PG.hydrate(db, period(), day());
   } catch (e) {
     console.error('[f3d-cloud] store unavailable:', e?.message || e);
     return send(res, 503, { error: 'F3D Cloud is temporarily unavailable. Try again in a minute.', code: 'store_unavailable' });

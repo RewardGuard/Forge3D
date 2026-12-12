@@ -9,7 +9,8 @@
 // Tables (created on first use):
 //   f3d_accounts (email PK, data jsonb)     — one row per account
 //   f3d_trials   (device_id PK, data jsonb) — one row per device that used a trial
-//   f3d_usage    (k PK, tokens bigint)      — `${email}|${YYYY-MM}` → tokens used
+//   f3d_usage    (k PK, tokens bigint)      — `${email}|${YYYY-MM}` → tokens used;
+//                                             `spend:<provider>|${YYYY-MM-DD}` → micro-dollars spent that UTC day
 //
 // Usage is incremented atomically in SQL (INSERT … ON CONFLICT DO UPDATE), so
 // two instances metering the same account at once never lose tokens.
@@ -28,16 +29,18 @@ export function createNeonStore(url, sqlOverride) {
 
   return {
     // Fill `db` with the current state (accounts, trials, this period's usage).
-    async hydrate(db, period) {
+    // `day` (YYYY-MM-DD) also loads today's provider spend rows (`spend:<id>|<day>`).
+    async hydrate(db, period, day) {
       await ensure();
-      const [accounts, trials, usage] = await Promise.all([
+      const [accounts, trials, usage, spend] = await Promise.all([
         sql`SELECT email, data FROM f3d_accounts`,
         sql`SELECT device_id, data FROM f3d_trials`,
         sql`SELECT k, tokens FROM f3d_usage WHERE k LIKE ${'%|' + period}`,
+        day ? sql`SELECT k, tokens FROM f3d_usage WHERE k LIKE ${'spend:%|' + day}` : [],
       ]);
       db.accounts = Object.fromEntries(accounts.map((r) => [r.email, r.data]));
       db.trials = Object.fromEntries(trials.map((r) => [r.device_id, r.data]));
-      db.usage = Object.fromEntries(usage.map((r) => [r.k, Number(r.tokens)]));
+      db.usage = Object.fromEntries([...usage, ...spend].map((r) => [r.k, Number(r.tokens)]));
     },
     async putAccount(email, data) {
       await ensure();
