@@ -11,6 +11,8 @@ permissions:
 jobs:
   build:
     strategy:
+      # One OS failing (e.g. a missing Apple secret) must not cancel the other's installer.
+      fail-fast: false
       matrix:
         include:
           - os: macos-latest
