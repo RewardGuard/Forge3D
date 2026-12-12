@@ -693,11 +693,11 @@ async function resolveAnthropicModel(key) {
 }
 // All of these expose OpenAI-compatible chat-completions endpoints.
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
-const GEMINI_MODEL = 'gemini-2.0-flash';
+const GEMINI_MODEL = 'gemini-3.6-flash'; // gemini-2.0-flash: Google shutdown 2026-06-01
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODEL = 'openai/gpt-oss-120b'; // llama-3.3-70b-versatile: Groq shutdown 2026-08-16
 const MISTRAL_URL = 'https://api.mistral.ai/v1/chat/completions';
-const MISTRAL_MODEL = 'codestral-latest'; // purpose-built code model
+const MISTRAL_MODEL = 'mistral-small-latest'; // codestral-latest: Mistral retires 2026-12-31
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const OPENROUTER_MODEL = 'meta-llama/llama-3.3-70b-instruct:free'; // free tier
 const GLM_URL = 'https://api.z.ai/api/paas/v4/chat/completions'; // Zhipu GLM (z.ai)
@@ -900,7 +900,7 @@ async function generateText({ cfg, system, userText, provider: forced, maxTokens
   // them without pasting anything. Without this, picking "Claude" in the
   // Director list went straight to api.anthropic.com with an undefined key and
   // returned 401 — which is why Claude looked unselectable.
-  const CLOUD_SERVED = { anthropic: 'claude', gemini: 'gemini', groq: 'groq', glm: 'glm', mistral: 'mistral' };
+  const CLOUD_SERVED = { anthropic: 'claude', gemini: 'gemini', groq: 'groq', glm: 'glm', mistral: 'mistral', openrouter: 'openrouter' };
   const personalKey = {
     anthropic: cfg.anthropicKey, gemini: cfg.geminiKey, groq: cfg.groqKey,
     glm: cfg.glmKey, mistral: cfg.mistralKey, openrouter: cfg.openrouterKey,
@@ -1046,6 +1046,11 @@ ipcMain.handle('orchestra:vision', async (_e, { prompt, imageDataUrl } = {}) => 
       body: JSON.stringify({ prompt, imageDataUrl, maxTokens: 600 }),
     });
     const data = await r.json().catch(() => ({}));
+    // The server has no vision model set up: skip the check like a missing
+    // personal token does, so Orchestra carries on instead of logging an error.
+    if (data?.code === 'vision_unavailable') {
+      return { text: 'Vision check skipped — Forge3D Cloud has no vision model set up yet. Add a free Hugging Face token in Settings to turn it on.', model: 'none', mock: true };
+    }
     if (!r.ok) throw new Error(data?.error || `Forge3D Cloud vision error ${r.status}`);
     return { text: data.text || '', model: data.model, mock: false, via: 'forge3d-cloud' };
   }
@@ -1092,7 +1097,7 @@ ipcMain.handle('usage:get', async () => {
     { id: 'base', name: 'Forge3D Cloud (base)', hasKey: true, free: true, remaining: '∞', note: 'Shared server key — no setup needed' },
     { id: 'gemini', name: 'Gemini', hasKey: !!cfg.geminiKey, free: true, remaining: '∞', note: 'Free tier' },
     { id: 'groq', name: 'Groq', hasKey: !!cfg.groqKey, free: true, remaining: '∞', note: 'Free tier' },
-    { id: 'mistral', name: 'Mistral', hasKey: !!cfg.mistralKey, free: true, remaining: '∞', note: 'Free tier (Codestral)' },
+    { id: 'mistral', name: 'Mistral', hasKey: !!cfg.mistralKey, free: true, remaining: '∞', note: 'Mistral Small' },
     { id: 'glm', name: 'GLM (Zhipu)', hasKey: !!cfg.glmKey, free: true, remaining: '∞', note: 'Free tier (GLM-4-Flash)' },
   ];
 

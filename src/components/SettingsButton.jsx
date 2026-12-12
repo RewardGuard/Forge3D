@@ -18,9 +18,9 @@ const QUALITIES = [
 const CLOUD_AIS = [
   { id: 'claude', label: 'Claude (default)' },
   { id: 'glm', label: 'GLM 4.5 Flash' },
-  { id: 'groq', label: 'Llama 3.3 70B · Groq' },
-  { id: 'gemini', label: 'Gemini 2.0 Flash' },
-  { id: 'mistral', label: 'Codestral · Mistral' },
+  { id: 'groq', label: 'GPT-OSS 120B · Groq' },
+  { id: 'gemini', label: 'Gemini 3.6 Flash' },
+  { id: 'mistral', label: 'Mistral Small' },
 ];
 
 function AccountSection({ open }) {
@@ -185,21 +185,21 @@ export default function SettingsButton() {
       noKey: true,
     },
     {
-      id: 'gemini', name: 'Google Gemini', tag: 'FREE', model: 'Gemini 2.0 Flash',
+      id: 'gemini', name: 'Google Gemini', tag: 'FREE', model: 'Gemini 3.6 Flash',
       placeholder: 'AIza…', url: 'https://aistudio.google.com/app/apikey', urlLabel: 'aistudio.google.com',
-      note: 'Best free balance — ~15 req/min, 1500/day. No credit card needed.',
+      note: 'Free key from Google AI Studio. No credit card needed.',
       has: hasGeminiKey, setHas: setHasGeminiKey, save: (k) => window.forge.config.setGeminiKey(k), resKey: 'hasGeminiKey',
     },
     {
-      id: 'groq', name: 'Groq', tag: 'FREE', model: 'Llama 3.3 70B',
+      id: 'groq', name: 'Groq', tag: 'FREE', model: 'GPT-OSS 120B',
       placeholder: 'gsk_…', url: 'https://console.groq.com/keys', urlLabel: 'console.groq.com',
       note: 'Extremely fast inference, generous free tier. Great for quick iteration.',
       has: hasGroqKey, setHas: setHasGroqKey, save: (k) => window.forge.config.setGroqKey(k), resKey: 'hasGroqKey',
     },
     {
-      id: 'mistral', name: 'Mistral', tag: 'FREE', model: 'Codestral',
+      id: 'mistral', name: 'Mistral', tag: 'FREE', model: 'Mistral Small',
       placeholder: 'mistral key…', url: 'https://console.mistral.ai/api-keys/', urlLabel: 'console.mistral.ai',
-      note: 'Codestral is purpose-built for code. Free tier on La Plateforme.',
+      note: 'Mistral Small 4: instruct, reasoning and code in one model.',
       has: hasMistralKey, setHas: setHasMistralKey, save: (k) => window.forge.config.setMistralKey(k), resKey: 'hasMistralKey',
     },
     {

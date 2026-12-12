@@ -69,8 +69,8 @@ const PROVIDERS = [
   { id: 'claude',     env: 'ANTHROPIC_KEY',  kind: 'anthropic', model: process.env.CLAUDE_MODEL || 'claude-sonnet-5' },
   { id: 'glm',        env: 'GLM_KEY',        kind: 'openai', url: 'https://api.z.ai/api/paas/v4/chat/completions', model: 'glm-4.5-flash' },
   { id: 'groq',       env: 'GROQ_KEY',       kind: 'openai', url: 'https://api.groq.com/openai/v1/chat/completions', model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b' }, // llama-3.3-70b-versatile: Groq shutdown 2026-08-16
-  { id: 'gemini',     env: 'GEMINI_KEY',     kind: 'openai', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-2.0-flash' },
-  { id: 'mistral',    env: 'MISTRAL_KEY',    kind: 'openai', url: 'https://api.mistral.ai/v1/chat/completions', model: 'codestral-latest' },
+  { id: 'gemini',     env: 'GEMINI_KEY',     kind: 'openai', url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: process.env.GEMINI_MODEL || 'gemini-3.6-flash' }, // gemini-2.0-flash: Google shutdown 2026-06-01
+  { id: 'mistral',    env: 'MISTRAL_KEY',    kind: 'openai', url: 'https://api.mistral.ai/v1/chat/completions', model: process.env.MISTRAL_MODEL || 'mistral-small-latest' }, // codestral-latest: Mistral retires 2026-12-31
   { id: 'openrouter', env: 'OPENROUTER_KEY', kind: 'openai', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'meta-llama/llama-3.3-70b-instruct:free', extra: { 'HTTP-Referer': 'https://forge3d.app', 'X-Title': 'Forge3D' } },
 ];
 const available = () => PROVIDERS.filter((p) => process.env[p.env]);
