@@ -664,7 +664,7 @@ const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models?limit=100';
 // Fallback only. The real model id is resolved live from the account's model
 // list so a retired/renamed id never breaks codegen.
-const CLAUDE_MODEL = 'claude-sonnet-4-20250514';
+const CLAUDE_MODEL = 'claude-sonnet-5-5'; // claude-sonnet-4-20250514 was retired 2026-06-15
 let anthropicModelCache = null; // resolved model id (cached for the session)
 
 // Ask Anthropic which models THIS key can use, and pick a good default
