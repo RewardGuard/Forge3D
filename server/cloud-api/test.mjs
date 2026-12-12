@@ -66,6 +66,8 @@ try {
   ok('chat #4 → 402 upgrade_required (over 5k)', c4.status === 402 && c4.body.code === 'upgrade_required', JSON.stringify(c4.body));
   ok('402 message mentions $5 upgrade + own keys', /\$5/.test(c4.body.error) && /own API key/i.test(c4.body.error));
   ok('checkout without Stripe config → 503', (await post('/billing/checkout', {}, T)).status === 503);
+  const fb = await post('/v1/chat', { user: 'hola', provider: 'groq' }, (await post('/auth/signup', { email: 'fb@fb.co', password: 'password123' })).body.token);
+  ok('a known provider with no server key falls back to a configured one', fb.status === 200 && fb.body.provider === 'claude', JSON.stringify(fb.body));
   ok('unknown provider → 503', (await post('/v1/chat', { user: 'x', provider: 'nope' }, (await post('/auth/signup', { email: 'z@z.co', password: 'password123' })).body.token)).status === 503);
 
   console.log('STRIPE WEBHOOK → PRO');

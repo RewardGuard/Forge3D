@@ -342,7 +342,9 @@ export async function handle(req, res) {
       }
       // installer downloads
       if (url.pathname === '/download/mac' || url.pathname === '/download/windows') {
-        // macOS: serve the locally-hosted, Apple-signed + notarized .dmg directly.
+        // macOS: serve a .dmg baked into this deploy if there is one (the old
+        // single-box server had one). Vercel has none, so this falls through to
+        // the newest GitHub release, which CI signs and notarizes.
         if (url.pathname.endsWith('mac')) {
           try {
             const buf = fs.readFileSync(path.join(dir, 'public', 'download', 'Forge3D-arm64.dmg'));
