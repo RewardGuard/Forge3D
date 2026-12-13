@@ -264,19 +264,29 @@ function readBody(req) {
   });
 }
 
-// Resolve the newest installer from the GitHub release (10-min cache) so the
+// Resolve the newest installer from GitHub releases (10-min cache) so the
 // forge3d.design/download/{mac,windows} links always point at the latest .dmg/.exe.
-const GH_RELEASE = 'https://api.github.com/repos/RewardGuard/Forge3D/releases/latest';
-let _rel = { at: 0, assets: [] };
-async function latestAssetUrl(re) {
-  if (Date.now() - _rel.at > 600000) {
-    const r = await fetch(GH_RELEASE, { headers: { 'user-agent': 'forge3d-cloud', accept: 'application/vnd.github+json' } });
-    const j = await r.json();
-    _rel = { at: Date.now(), assets: j.assets || [] };
+// A release whose build hasn't uploaded files yet (or failed) is skipped, so the
+// link falls back to the newest release that actually has that installer.
+const GH_RELEASES = 'https://api.github.com/repos/RewardGuard/Forge3D/releases?per_page=10';
+let _rel = { at: 0, list: [] };
+export function pickAssetUrl(releases, re) {
+  for (const rel of releases || []) {
+    if (rel.draft || rel.prerelease) continue;
+    const a = (rel.assets || []).find((x) => re.test(x.name));
+    if (a) return a.browser_download_url;
   }
-  const a = _rel.assets.find((x) => re.test(x.name));
-  if (!a) throw new Error('no matching asset');
-  return a.browser_download_url;
+  return null;
+}
+async function latestAssetUrl(re) {
+  if (Date.now() - _rel.at > 600000 || !_rel.list.length) {
+    const r = await fetch(GH_RELEASES, { headers: { 'user-agent': 'forge3d-cloud', accept: 'application/vnd.github+json' } });
+    const j = await r.json();
+    if (Array.isArray(j)) _rel = { at: Date.now(), list: j };
+  }
+  const url = pickAssetUrl(_rel.list, re);
+  if (!url) throw new Error('no matching asset');
+  return url;
 }
 
 // The live-desktop relay (pairing + F3D Storage) keeps per-owner queues IN
